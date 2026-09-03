@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<!--
+  El marcador de los quiz — HTML plano, sin dependencias, sin build y sin servidor.
+
+  Es el sitio al que apunta el QR del vídeo: `…/quiz/?q=<qid>`. Todo cabe en este archivo a
+  propósito: lo sirve GitHub Pages, se despliega con un `git push` y no hay nada que compilar
+  que pueda romperse dentro de un año.
+
+  🔴 Tres decisiones que no son evidentes:
+
+  1. **Aquí NO se ven los enunciados.** Las preguntas están en el vídeo; este sitio solo
+     recoge tus toques en A/B/C/D. Así nada se destripa y el JSON pesa 300 bytes.
+  2. **Nunca dice si acertaste hasta el final.** El reveal es del vídeo: si esta página
+     pusiera el tick verde al tocar, el espectador dejaría de mirar la pantalla.
+  3. **Las claves están en base64 y eso no es seguridad.** Con la consola se leen en diez
+     segundos. No hay premio, ranking ni cuenta: el marcador es de honor.
+-->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marcador del quiz</title>
+<meta name="description" content="Lleva tu puntaje mientras miras el quiz. Sin registro y sin instalar nada.">
+<meta name="color-scheme" content="dark light">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎮</text></svg>">
+<style>
+/* Móvil primero: el 100 % del tráfico llega escaneando un QR con el teléfono. */
+:root{
+  --fondo:#14162e; --panel:#1e2140; --tinta:#fff; --suave:#b9bede; --acento:#ffd23c;
+  --a:#e21b3c; --b:#1368ce; --c:#d89e00; --d:#26890c;
+  /* La C lleva tinta negra y no blanca: sobre #d89e00 el blanco da 2,4:1 y no pasa AA ni
+     para texto grande, el negro da 8,8:1. Los otros tres pasan 4,5:1 con blanco (medido). */
+  --tinta-c:#000;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--fondo); color:var(--tinta); min-height:100vh;
+  font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  padding:16px 16px calc(16px + env(safe-area-inset-bottom));
+  display:flex; flex-direction:column; align-items:center;
+}
+main{width:100%; max-width:560px; flex:1}
+h1{font-size:1.35rem; margin:.2em 0 .1em}
+h2{font-size:1.05rem; margin:1.4em 0 .5em}
+p{margin:.5em 0}
+.suave{color:var(--suave); font-size:.92rem}
+.oculto{display:none !important}
+
+/* Cabecera del juego */
+.tema{color:var(--acento); font-weight:700; letter-spacing:.04em; text-transform:uppercase;
+      font-size:.85rem; margin:0}
+.cuenta{font-size:1.5rem; font-weight:800; margin:.1em 0 .6em}
+.barra{background:#0d0f22; border-radius:99px; height:10px; overflow:hidden}
+.barra>i{display:block; height:100%; background:var(--acento); width:0;
+         transition:width .2s ease}
+
+/* Las cuatro opciones. 64 px de alto: el mínimo accesible es 44 y se toca a ciegas,
+   mirando el vídeo y no el teléfono. */
+.opciones{display:grid; gap:12px; margin:18px 0}
+.opcion{
+  display:flex; align-items:center; gap:14px; width:100%; min-height:64px;
+  border:0; border-radius:14px; padding:12px 16px; cursor:pointer;
+  /* Sin la shorthand `font:` a propósito: `font:800 1.5rem/1 inherit` es inválida —la
+     familia no admite `inherit` ahí— y el navegador tira la declaración ENTERA sin decir
+     nada, dejando los botones en los 13,3 px que traen de fábrica. Medido aquí mismo. */
+  font-family:inherit; font-size:1.2rem; font-weight:800; line-height:1.2;
+  color:#fff; text-align:left;
+}
+.opcion .letra{
+  flex:0 0 auto; width:40px; height:40px; border-radius:50%; background:rgba(0,0,0,.45);
+  display:grid; place-items:center; font-size:1.25rem;
+}
+.opcion[data-o="0"]{background:var(--a)} .opcion[data-o="1"]{background:var(--b)}
+.opcion[data-o="2"]{background:var(--c); color:var(--tinta-c)}
+.opcion[data-o="3"]{background:var(--d)}
+.opcion[data-o="2"] .letra{background:rgba(255,255,255,.35)}
+.opcion[aria-pressed="true"]{outline:4px solid #fff; outline-offset:2px}
+.opcion:active{transform:scale(.985)}
+button:focus-visible{outline:4px solid var(--acento); outline-offset:3px}
+
+/* Botones secundarios */
+.fila{display:flex; gap:10px; flex-wrap:wrap}
+.chico{
+  flex:1 1 auto; min-height:48px; padding:10px 16px; border-radius:12px; cursor:pointer;
+  background:var(--panel); color:var(--tinta); border:2px solid #3a3f6d;
+  font-family:inherit; font-size:1rem; font-weight:600; line-height:1.2;
+}
+.chico:disabled{opacity:.45; cursor:default}
+
+/* Resultado */
+.panel{background:var(--panel); border-radius:16px; padding:18px; margin:14px 0}
+.puntaje{font-size:3.2rem; font-weight:900; line-height:1; margin:0}
+.rango{font-size:1.5rem; font-weight:800; margin:.25em 0 0}
+.lista{list-style:none; padding:0; margin:12px 0 0;
+       display:grid; grid-template-columns:repeat(auto-fill,minmax(64px,1fr)); gap:8px}
+.lista li{background:#0d0f22; border-radius:10px; padding:8px 6px; text-align:center;
+          font-size:.8rem; color:var(--suave)}
+.lista b{display:block; font-size:1rem; color:var(--tinta)}
+.bien b{color:#7ee787} .mal b{color:#ff9f9f}
+.aviso{border-left:4px solid var(--acento); padding:8px 12px; background:#0d0f22;
+       border-radius:0 10px 10px 0}
+footer{max-width:560px; width:100%; margin-top:26px; padding-top:14px;
+       border-top:1px solid #2a2e55; color:var(--suave); font-size:.8rem}
+footer a{color:var(--suave)}
+a{color:var(--acento)}
+@media (prefers-reduced-motion:reduce){*{transition:none !important}}
+@media (min-width:600px){h1{font-size:1.6rem} .cuenta{font-size:1.8rem}}
+</style>
+</head>
+<body>
+<main>
+<noscript><p class="aviso">Este marcador necesita JavaScript. Sin él puedes jugar igual:
+lleva la cuenta en un papel y compárala con la tarjeta final del vídeo.</p></noscript>
+
+<!-- 1 · cargando -->
+<section id="cargando"><p class="suave">Cargando el quiz…</p></section>
+
+<!-- 2 · sin ?q= : alguien llegó por el link y no por el QR -->
+<section id="bienvenida" class="oculto">
+  <h1>🎮 Marcador de quiz</h1>
+  <p>Esta página lleva tu puntaje mientras miras el vídeo. No pide registro, no instala nada
+  y no manda tus respuestas a ningún sitio: se quedan en tu teléfono.</p>
+  <p class="aviso"><strong>Escanea el QR del vídeo</strong> para abrir el quiz que estás
+  viendo. El enlace también está en la descripción.</p>
+  <div id="publicados"></div>
+</section>
+
+<!-- 3 · el JSON no está o no se entiende -->
+<section id="fallo" class="oculto">
+  <h1>Ese quiz no está aquí</h1>
+  <p id="fallo_detalle" class="suave"></p>
+  <p>Puede que el vídeo sea más nuevo que esta página. Vuelve a intentarlo en un rato o
+  escribe en los comentarios y lo reviso.</p>
+  <p><a href="./">Ver los quiz publicados</a></p>
+</section>
+
+<!-- 4 · el juego -->
+<section id="juego" class="oculto">
+  <p class="tema" id="tema"></p>
+  <p class="cuenta" id="cuenta" aria-live="polite"></p>
+  <div class="barra" role="progressbar" aria-labelledby="cuenta" aria-valuemin="0"
+       id="barra_ext"><i id="barra"></i></div>
+  <div class="opciones" id="opciones" role="group" aria-labelledby="cuenta"></div>
+  <div class="fila">
+    <button class="chico" id="atras" type="button">← Corregir la anterior</button>
+    <button class="chico" id="terminar" type="button" hidden>Ver mi puntaje</button>
+  </div>
+  <p class="suave" style="margin-top:14px">Toca la opción que crees correcta. No te digo si
+  acertaste: eso lo revela el vídeo. Tu puntaje sale al final.</p>
+</section>
+
+<!-- 5 · el resultado -->
+<section id="resultado" class="oculto" aria-live="polite">
+  <h1>Tu marcador</h1>
+  <div class="panel">
+    <p class="puntaje" id="puntaje"></p>
+    <p class="rango" id="rango"></p>
+    <p class="suave" id="de_cuantas"></p>
+  </div>
+  <h2>Pregunta por pregunta</h2>
+  <ul class="lista" id="detalle"></ul>
+  <div class="fila" style="margin-top:18px">
+    <button class="chico" id="copiar" type="button">📋 Copiar mi resultado</button>
+    <button class="chico" id="otra" type="button">↺ Jugar de nuevo</button>
+  </div>
+  <p class="suave" id="copiado" role="status"></p>
+</section>
+</main>
+
+<footer>
+  <p id="atribucion">Preguntas base: Open Trivia Database (opentdb.com), CC BY-SA 4.0</p>
+  <p>Tus respuestas se guardan solo en este navegador. Sin cookies, sin analítica,
+  sin servidor.</p>
+</footer>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const LETRAS = ["A", "B", "C", "D"];
+// El `q` viene de la URL y se usa para construir la ruta del fetch: se valida antes de
+// tocarlo. No hay servidor que explotar, pero `?q=../../algo` es una petición que no tiene
+// por qué salir de aquí.
+const QID_OK = /^[A-Za-z0-9_-]{1,48}$/;
+
+let Q = null, claves = [], respuestas = [], actual = 0;
+
+function ver(id) {
+  for (const s of document.querySelectorAll("main > section")) {
+    s.classList.toggle("oculto", s.id !== id);
+  }
+}
+
+function fallar(detalle) {
+  $("#fallo_detalle").textContent = detalle;
+  ver("fallo");
+}
+
+// localStorage lanza en el modo privado de Safari y cuando el usuario bloquea el
+// almacenamiento. Perder el progreso guardado es un detalle; no poder jugar, no.
+function guardar() {
+  try {
+    localStorage.setItem("quiz:" + Q.id, JSON.stringify({ r: respuestas, i: actual }));
+  } catch (e) { /* sin guardado, el marcador sigue funcionando en esta sesión */ }
+}
+
+function recuperar(total) {
+  try {
+    const g = JSON.parse(localStorage.getItem("quiz:" + Q.id) || "null");
+    if (g && Array.isArray(g.r) && g.r.length === total) {
+      respuestas = g.r.map(v => (Number.isInteger(v) && v >= 0 && v <= 3 ? v : -1));
+      actual = Number.isInteger(g.i) ? Math.min(Math.max(g.i, 0), total - 1) : 0;
+      return true;
+    }
+  } catch (e) { /* dato corrupto: se empieza de cero, que es lo esperable */ }
+  return false;
+}
+
+// ── el juego ────────────────────────────────────────────────────────────────
+function pintarOpciones() {
+  const caja = $("#opciones");
+  caja.textContent = "";
+  for (let o = 0; o < 4; o++) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "opcion";
+    b.dataset.o = o;
+    b.setAttribute("aria-pressed", "false");
+    const letra = document.createElement("span");
+    letra.className = "letra";
+    letra.setAttribute("aria-hidden", "true");
+    letra.textContent = LETRAS[o];
+    b.append(letra, document.createTextNode("Opción " + LETRAS[o]));
+    b.addEventListener("click", () => responder(o));
+    caja.append(b);
+  }
+}
+
+function pintar() {
+  const total = Q.total;
+  $("#cuenta").textContent = "Pregunta " + (actual + 1) + " de " + total;
+  const b = $("#barra");
+  const hechas = respuestas.filter(v => v >= 0).length;
+  b.style.width = (hechas * 100 / total) + "%";
+  const ext = $("#barra_ext");
+  ext.setAttribute("aria-valuenow", hechas);
+  ext.setAttribute("aria-valuemax", total);
+  ext.setAttribute("aria-valuetext", hechas + " de " + total + " respondidas");
+  for (const btn of document.querySelectorAll(".opcion")) {
+    btn.setAttribute("aria-pressed", String(Number(btn.dataset.o) === respuestas[actual]));
+  }
+  $("#atras").disabled = actual === 0;
+  $("#terminar").hidden = !(actual === total - 1 || hechas === total);
+}
+
+function responder(o) {
+  respuestas[actual] = o;
+  if (actual < Q.total - 1) actual++;
+  guardar();
+  pintar();
+}
+
+// ── el resultado ────────────────────────────────────────────────────────────
+function rangoDe(puntaje) {
+  for (const [desde, hasta, nombre, emoji] of (Q.rangos || [])) {
+    if (puntaje >= desde && puntaje <= hasta) return nombre + " " + emoji;
+  }
+  return "";
+}
+
+function mostrarResultado() {
+  const aciertos = respuestas.filter((v, i) => v === claves[i]).length;
+  const sinResponder = respuestas.filter(v => v < 0).length;
+  $("#puntaje").textContent = aciertos + " / " + Q.total;
+  $("#rango").textContent = rangoDe(aciertos);
+  $("#de_cuantas").textContent = sinResponder
+    ? "Dejaste " + sinResponder + " sin responder."
+    : "Respondiste todas.";
+  const lista = $("#detalle");
+  lista.textContent = "";
+  respuestas.forEach((v, i) => {
+    const li = document.createElement("li");
+    const bien = v === claves[i];
+    li.className = bien ? "bien" : "mal";
+    const n = document.createElement("b");
+    n.textContent = (i + 1) + ". " + (v < 0 ? "—" : LETRAS[v]);
+    li.append(n, document.createTextNode(bien ? "correcta" : "era " + LETRAS[claves[i]]));
+    li.setAttribute("aria-label", "Pregunta " + (i + 1) + ": " +
+      (v < 0 ? "sin responder" : "respondiste " + LETRAS[v]) +
+      (bien ? ", correcta" : ", la correcta era " + LETRAS[claves[i]]));
+    lista.append(li);
+  });
+  ver("resultado");
+  $("#copiar").onclick = () => copiar(aciertos);
+}
+
+async function copiar(aciertos) {
+  // Sin las respuestas dentro: pegar «A B D C» en los comentarios le regala la clave al
+  // siguiente que llegue, y el chiste del vídeo es que cada uno juegue.
+  const texto = "Saqué " + aciertos + "/" + Q.total + " en el quiz de " + Q.tema +
+                " — " + rangoDe(aciertos);
+  try {
+    await navigator.clipboard.writeText(texto);
+    $("#copiado").textContent = "Copiado: «" + texto + "» — pégalo en los comentarios 👇";
+  } catch (e) {
+    $("#copiado").textContent = "No pude copiarlo. Este es tu texto: " + texto;
+  }
+}
+
+// ── arranque ────────────────────────────────────────────────────────────────
+function decodificarClaves(b64, total) {
+  const crudo = atob(b64);
+  if (crudo.length !== total) throw new Error("el quiz trae " + crudo.length +
+    " respuestas para " + total + " preguntas");
+  return [...crudo].map(c => {
+    const n = Number(c);
+    if (!(n >= 0 && n <= 3)) throw new Error("respuesta fuera de rango: " + c);
+    return n;
+  });
+}
+
+function empezar(datos) {
+  Q = datos;
+  claves = decodificarClaves(Q.claves, Q.total);
+  respuestas = new Array(Q.total).fill(-1);
+  actual = 0;
+  recuperar(Q.total);
+  if (Q.atribucion) $("#atribucion").textContent = Q.atribucion;
+  $("#tema").textContent = Q.tema;
+  document.title = "Marcador · " + Q.tema;
+  pintarOpciones();
+  pintar();
+  ver("juego");
+  $("#atras").onclick = () => { if (actual > 0) { actual--; guardar(); pintar(); } };
+  $("#terminar").onclick = mostrarResultado;
+  $("#otra").onclick = () => {
+    try { localStorage.removeItem("quiz:" + Q.id); } catch (e) {}
+    respuestas = new Array(Q.total).fill(-1);
+    actual = 0;
+    $("#copiado").textContent = "";
+    pintar();
+    ver("juego");
+  };
+  // Si el quiz ya estaba terminado en este navegador, se entra directo al marcador: quien
+  // vuelve a abrir el QR después del vídeo viene a ver su puntaje, no a jugar otra vez.
+  if (respuestas.every(v => v >= 0)) mostrarResultado();
+}
+
+async function listarPublicados() {
+  try {
+    const r = await fetch("q/index.json", { cache: "no-cache" });
+    if (!r.ok) return;
+    const { quizzes } = await r.json();
+    if (!Array.isArray(quizzes) || !quizzes.length) return;
+    const caja = $("#publicados");
+    const h = document.createElement("h2");
+    h.textContent = "Quiz publicados";
+    const ul = document.createElement("ul");
+    for (const q of quizzes) {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = "?q=" + encodeURIComponent(q.id);
+      a.textContent = q.tema + " (" + q.total + " preguntas)";
+      li.append(a);
+      ul.append(li);
+    }
+    caja.append(h, ul);
+  } catch (e) { /* la portada es un extra: sin index.json el QR sigue funcionando */ }
+}
+
+async function arrancar() {
+  const q = new URLSearchParams(location.search).get("q");
+  if (!q) { ver("bienvenida"); listarPublicados(); return; }
+  if (!QID_OK.test(q)) { fallar("Ese identificador de quiz no es válido."); return; }
+  try {
+    const r = await fetch("q/" + q + ".json", { cache: "no-cache" });
+    if (!r.ok) { fallar("No encontré el quiz «" + q + "» (error " + r.status + ")."); return; }
+    empezar(await r.json());
+  } catch (e) {
+    fallar("No pude cargar el quiz: " + e.message);
+  }
+}
+
+arrancar();
+</script>
+
+</body>
+</html>
